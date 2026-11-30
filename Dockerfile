@@ -22,7 +22,7 @@ RUN pip wheel --no-cache-dir --wheel-dir /wheels .
 # ---------------------------------------------------------------------------
 FROM python:3.11-slim-bookworm
 
-LABEL maintainer="Dr. Sagar (SeaXen) <https://github.com/SeaXen/systor>"
+LABEL maintainer="SeaXen <https://github.com/SeaXen/systor>"
 LABEL org.opencontainers.image.title="Systor"
 LABEL org.opencontainers.image.description="Lightweight Linux system monitor with web dashboard, alerts, SMART health, and Prometheus metrics"
 LABEL org.opencontainers.image.url="https://github.com/SeaXen/systor"

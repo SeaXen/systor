@@ -12,8 +12,7 @@
 
 We take the security of Systor seriously. If you discover a security vulnerability, please **do not report it publicly** on GitHub issues.
 
-Instead, report it via GitHub Private Vulnerability Reporting or email:
-**drpelagik@gmail.com**
+Instead, report it via [GitHub Private Vulnerability Reporting](https://github.com/SeaXen/systor/security/advisories/new).
 
 Please include:
 - A description of the issue and potential impact

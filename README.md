@@ -493,6 +493,4 @@ MIT.
 
 ## Author
 
-**Dr. Sagar**  
-GitHub: [SeaXen](https://github.com/SeaXen)  
-Email: [drpelagik@gmail.com](mailto:drpelagik@gmail.com)
+GitHub: [SeaXen](https://github.com/SeaXen)

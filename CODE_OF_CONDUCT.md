@@ -51,5 +51,5 @@ an individual is officially representing the community in public spaces.
 ## Contact
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the project maintainer at **drpelagik@gmail.com**. All complaints
+reported to the project maintainer via [GitHub](https://github.com/SeaXen). All complaints
 will be reviewed and investigated promptly and fairly.
