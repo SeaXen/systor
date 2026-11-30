@@ -216,9 +216,10 @@
       unlockBtn.disabled = true;
       unlockBtn.textContent = 'Unlocking…';
       try {
+        const csrf = window.getCsrfToken ? window.getCsrfToken() : (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
         const res = await fetch('/api/terminal/auth', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: Object.assign({ 'Content-Type': 'application/json' }, csrf ? { 'X-CSRF-Token': csrf } : {}),
           body: JSON.stringify({ password: pw }),
         });
         const data = await res.json();
@@ -278,9 +279,10 @@
         }
 
         try {
+          const csrf = window.getCsrfToken ? window.getCsrfToken() : (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
           const res = await fetch('/api/terminal/exec', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: Object.assign({ 'Content-Type': 'application/json' }, csrf ? { 'X-CSRF-Token': csrf } : {}),
             body: JSON.stringify({ token: termToken, command: cmd }),
           });
           const data = await res.json();

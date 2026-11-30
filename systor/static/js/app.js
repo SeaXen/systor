@@ -121,6 +121,7 @@ function getCsrfToken() {
   const meta = document.querySelector('meta[name="csrf-token"]');
   return meta ? meta.getAttribute('content') : '';
 }
+window.getCsrfToken = getCsrfToken;
 
 async function api(url, opts) {
   const options = Object.assign({ cache: 'no-store' }, opts || {});

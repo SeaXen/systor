@@ -59,8 +59,27 @@
     box.innerHTML = chips.join('<span>/</span>');
   }
 
+  function csrfHeaders(extra) {
+    const headers = Object.assign({}, extra || {});
+    const token = window.getCsrfToken
+      ? window.getCsrfToken()
+      : (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
+    if (token && !headers['X-CSRF-Token']) {
+      headers['X-CSRF-Token'] = token;
+    }
+    return headers;
+  }
+
   async function api(url, opt) {
-    const r = await fetch(url, Object.assign({ cache: 'no-store' }, opt || {}));
+    if (typeof window.api === 'function') {
+      return window.api(url, opt);
+    }
+    const options = Object.assign({ cache: 'no-store' }, opt || {});
+    const method = (options.method || 'GET').toUpperCase();
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      options.headers = csrfHeaders(options.headers);
+    }
+    const r = await fetch(url, options);
     const j = await r.json().catch(() => ({ ok: false, error: 'bad json' }));
     if (!r.ok || j.ok === false) {
       throw new Error(j.error || ('HTTP ' + r.status));
@@ -664,7 +683,7 @@
       const url = `/api/storage/upload-chunk?path=${encodeURIComponent(st.path)}&filename=${encodeURIComponent(f.name)}&upload_id=${encodeURIComponent(id)}&offset=${offset}&total=${f.size}`;
       const r = await fetch(url, {
         method: 'POST',
-        headers: pw ? { 'X-Storage-Password': pw } : {},
+        headers: csrfHeaders(pw ? { 'X-Storage-Password': pw } : {}),
         body: blob
       });
       const j = await r.json().catch(() => ({ ok: false, error: 'bad json' }));
@@ -699,7 +718,7 @@
       small.forEach(f => fd.append('files', f));
       const r = await fetch('/api/storage/upload?path=' + encodeURIComponent(st.path), {
         method: 'POST',
-        headers: pw ? { 'X-Storage-Password': pw } : {},
+        headers: csrfHeaders(pw ? { 'X-Storage-Password': pw } : {}),
         body: fd
       });
       const j = await r.json().catch(() => ({ ok: false, error: 'bad json' }));

@@ -298,7 +298,15 @@
   }
 
   async function fetchJSON(url, opts) {
-    const r = await fetch(url, opts || { cache: 'no-store' });
+    const options = Object.assign({ cache: 'no-store' }, opts || {});
+    const method = (options.method || 'GET').toUpperCase();
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const token = window.getCsrfToken ? window.getCsrfToken() : (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
+      if (token) {
+        options.headers = Object.assign({ 'X-CSRF-Token': token }, options.headers || {});
+      }
+    }
+    const r = await fetch(url, options);
     if (!r.ok) {
       let msg = 'HTTP ' + r.status;
       try {

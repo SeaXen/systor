@@ -264,7 +264,15 @@
   }
 
   async function fetchJSON(url, opts) {
-    const r = await fetch(url, opts || { cache: 'no-store' });
+    const options = Object.assign({ cache: 'no-store' }, opts || {});
+    const method = (options.method || 'GET').toUpperCase();
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const token = window.getCsrfToken ? window.getCsrfToken() : (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
+      if (token) {
+        options.headers = Object.assign({ 'X-CSRF-Token': token }, options.headers || {});
+      }
+    }
+    const r = await fetch(url, options);
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || j.message || ('HTTP ' + r.status));
     return j;
@@ -353,7 +361,12 @@
     const fd = new FormData();
     fd.append('file', file);
     setSaveState('importing…');
-    const r = await fetch('/api/settings/import', { method: 'POST', body: fd });
+    const token = window.getCsrfToken ? window.getCsrfToken() : (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
+    const r = await fetch('/api/settings/import', {
+      method: 'POST',
+      headers: token ? { 'X-CSRF-Token': token } : {},
+      body: fd
+    });
     const j = await r.json();
     if (!r.ok || !j.ok) throw new Error(j.message || j.error || ('HTTP ' + r.status));
     updateLastSavedChip(j.saved_at);
@@ -656,8 +669,10 @@
       try {
         const fd = new FormData();
         fd.append('backup', f);
+        const token = window.getCsrfToken ? window.getCsrfToken() : (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
         const res = await fetch('/api/backup/restore', {
           method: 'POST',
+          headers: token ? { 'X-CSRF-Token': token } : {},
           body: fd
         });
         const data = await res.json();
