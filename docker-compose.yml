@@ -67,6 +67,9 @@ services:
       # Without it the sysfs fallback still reports capacity, not attributes.
       # - /dev:/dev:ro
 
+      # Host storage path for Storage File Manager / Disk Analysis:
+      # - /mnt/tb:/mnt/tb:rw
+
     environment:
       - SYSTOR_WEB_HOST=0.0.0.0
       - SYSTOR_WEB_PORT=6677

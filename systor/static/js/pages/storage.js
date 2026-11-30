@@ -6,8 +6,10 @@
 
   const st = {
     path: '',
+    lastValidPath: '',
     roots: [],
     canWrite: false,
+    canAdminWrite: false,
     clipboard: null,
     tab: 'overview',
     contextPath: '',
@@ -73,7 +75,11 @@
       b.classList.toggle('active', act);
       b.setAttribute('aria-selected', act ? 'true' : 'false');
     });
-    $$('.storage-panel').forEach(p => p.classList.toggle('active', p.dataset.panel === t));
+    $$('.storage-panel').forEach(p => {
+      const act = p.dataset.panel === t;
+      p.classList.toggle('active', act);
+      p.hidden = !act;
+    });
     if (t === 'ops') {
       loadOps();
       loadTrash();
@@ -85,6 +91,7 @@
 
   async function loadSmartHealth(force = false) {
     const body = $('#smart-drives-body');
+    const meta = $('#smart-meta');
     if (!body) return;
     body.innerHTML = '<tr><td colspan="8" class="empty-cell">Scanning physical drives…</td></tr>';
     try {
@@ -92,17 +99,32 @@
       const drives = j.drives || [];
       if (!drives.length) {
         body.innerHTML = '<tr><td colspan="8" class="empty-cell">No physical drives detected or smartctl unavailable.</td></tr>';
+        if (meta) meta.textContent = 'physical drives · NVMe wear · bad sectors';
         return;
       }
+      const note = drives.find(d => d.note)?.note;
+      if (meta) {
+        meta.textContent = note || 'physical drives · NVMe wear · bad sectors';
+      }
       body.innerHTML = drives.map(d => {
-        const statusBadge = d.passed
-          ? '<span class="status-chip ok">PASSED</span>'
-          : '<span class="status-chip critical">FAILED</span>';
+        let statusBadge;
+        if (d.passed === true) {
+          statusBadge = '<span class="status-chip ok">PASSED</span>';
+        } else if (d.passed === false) {
+          statusBadge = '<span class="status-chip err">FAILED</span>';
+        } else {
+          statusBadge = `<span class="status-chip" title="${esc(d.note || 'SMART telemetry unavailable')}">UNAVAILABLE</span>`;
+        }
         const temp = d.temperature_c !== null && d.temperature_c !== undefined ? d.temperature_c + ' °C' : '—';
         const pOn = d.power_on_hours !== null && d.power_on_hours !== undefined ? d.power_on_hours + 'h' : '—';
-        const wear = d.nvme_wear_pct !== null && d.nvme_wear_pct !== undefined
-          ? `${d.nvme_wear_pct}% wear`
-          : (d.reallocated_sectors !== null && d.reallocated_sectors !== undefined ? `${d.reallocated_sectors} bad sectors` : '0 bad sectors');
+        let wear = '—';
+        if (d.nvme_wear_pct !== null && d.nvme_wear_pct !== undefined) {
+          wear = `${d.nvme_wear_pct}% wear`;
+        } else if (d.reallocated_sectors !== null && d.reallocated_sectors !== undefined) {
+          wear = `${d.reallocated_sectors} bad sectors`;
+        } else if (d.smart_available) {
+          wear = '0 bad sectors';
+        }
         const cap = d.capacity_gb ? `${d.capacity_gb} GB` : '—';
         return `<tr>
           <td class="mono"><strong>${esc(d.device)}</strong></td>
@@ -142,21 +164,29 @@
 
   function renderRootButtons() {
     const box = $('#storage-root-buttons');
-    if (!box) return;
-    box.innerHTML = (st.roots || []).map(r =>
-      `<button type="button" class="btn secondary compact storage-root-btn ${st.path === r.path ? 'active' : ''}" data-root="${esc(r.path)}">${esc(r.label || r.path)}</button>`
-    ).join('');
+    if (box) {
+      box.innerHTML = (st.roots || []).map(r =>
+        `<button type="button" class="btn secondary compact storage-root-btn ${st.path === r.path ? 'active' : ''}" data-root="${esc(r.path)}">${esc(r.label || r.path)}</button>`
+      ).join('');
+    }
+    const jumpBox = $('#storage-file-jump-roots');
+    if (jumpBox) {
+      jumpBox.innerHTML = (st.roots || []).map(r =>
+        `<button type="button" class="btn secondary compact" data-jump="${esc(r.path)}">${esc(r.path)}</button>`
+      ).join('');
+    }
   }
 
   async function loadSettings() {
     const j = await api('/api/storage/settings');
     st.roots = j.roots || [];
+    st.canAdminWrite = !!j.can_write;
     st.canWrite = !!j.can_write;
 
     // D12: Synchronize status wording
     const accessEl = $('#storage-access');
     if (accessEl) {
-      accessEl.textContent = st.canWrite ? 'LAN/Tailscale · actions enabled' : 'Read-only · LAN/Tailscale required for write actions';
+      accessEl.textContent = st.canAdminWrite ? 'LAN/Tailscale · actions enabled' : 'Read-only · LAN/Tailscale required for write actions';
     }
     const modeEl = $('#st-mode');
     if (modeEl) {
@@ -201,6 +231,7 @@
 
     const j = await api('/api/storage/browse?path=' + encodeURIComponent(st.path));
     st.path = j.path;
+    st.lastValidPath = j.path;
     st.canWrite = !!j.can_write;
 
     // D12: Synchronize status wording
@@ -257,6 +288,10 @@
 
     const infoEl = $('#storage-page-info');
     if (infoEl) infoEl.textContent = `${rows.length} items · page ${st.page}/${pages}`;
+    const prevBtn = $('#storage-prev-page');
+    if (prevBtn) prevBtn.disabled = st.page <= 1;
+    const nextBtn = $('#storage-next-page');
+    if (nextBtn) nextBtn.disabled = st.page >= pages;
 
     if (!view.length) {
       // D12: Empty state with call to action
@@ -318,28 +353,11 @@
     }
   }
 
-  async function loadAnalysis(force = true) {
-    if (!force && $('#analysis-files')?.dataset.loaded) return;
-    const limit = Number($('#analysis-limit')?.value || 25);
+  function renderAnalysisTables(j) {
     const grid = $('#analysis-grid');
     if (grid) grid.hidden = false;
-
-    ['#analysis-folders', '#analysis-files', '#analysis-old', '#analysis-dupes'].forEach(s => {
-      const el = $(s);
-      if (el) el.innerHTML = '<tr><td colspan="3" class="empty-cell">Analyzing…</td></tr>';
-    });
-
-    const sumEl = $('#analysis-summary');
-    if (sumEl) sumEl.textContent = 'Analyzing selected root…';
-
-    const j = await api(`/api/storage/analysis?mode=quick&path=${encodeURIComponent(st.path)}&limit=${limit}`);
-    const sm = j.summary || {};
     const filesEl = $('#analysis-files');
     if (filesEl) filesEl.dataset.loaded = '1';
-
-    if (sumEl) {
-      sumEl.innerHTML = `<strong>${j.scanned || 0}</strong> scanned · <strong>${sm.files || 0}</strong> files · <strong>${sm.folders || 0}</strong> folders · <strong>${fmtBytes(sm.total_file_size || 0)}</strong> files · <strong>${sm.old_large || 0}</strong> old large · <strong>${sm.duplicates || 0}</strong> duplicate candidates`;
-    }
 
     const foldersEl = $('#analysis-folders');
     if (foldersEl) {
@@ -355,6 +373,32 @@
     const dupesEl = $('#analysis-dupes');
     if (dupesEl) {
       dupesEl.innerHTML = (j.duplicates || []).map(r => `<tr><td title="${esc((r.paths || []).join('\n'))}">${esc(short(r.name))}</td><td>${r.count}</td><td class="text-right mono">${fmtBytes(r.size)}</td></tr>`).join('') || '<tr><td colspan="3" class="empty-cell">No duplicate candidates</td></tr>';
+    }
+  }
+
+  async function loadAnalysis(force = true) {
+    if (!force && $('#analysis-files')?.dataset.loaded) return;
+    const limit = Number($('#analysis-limit')?.value || 25);
+    const grid = $('#analysis-grid');
+    if (grid) grid.hidden = false;
+
+    ['#analysis-folders', '#analysis-files', '#analysis-old', '#analysis-dupes'].forEach(s => {
+      const el = $(s);
+      if (el) el.innerHTML = '<tr><td colspan="3" class="empty-cell">Analyzing…</td></tr>';
+    });
+
+    const sumEl = $('#analysis-summary');
+    if (sumEl) sumEl.textContent = 'Analyzing selected root…';
+
+    try {
+      const j = await api(`/api/storage/analysis?mode=quick&path=${encodeURIComponent(st.path)}&limit=${limit}`);
+      const sm = j.summary || {};
+      if (sumEl) {
+        sumEl.innerHTML = `<strong>${j.scanned || 0}</strong> scanned · <strong>${sm.files || 0}</strong> files · <strong>${sm.folders || 0}</strong> folders · <strong>${fmtBytes(sm.total_file_size || 0)}</strong> files · <strong>${sm.old_large || 0}</strong> old large · <strong>${sm.duplicates || 0}</strong> duplicate candidates`;
+      }
+      renderAnalysisTables(j);
+    } catch (e) {
+      if (sumEl) sumEl.textContent = 'Analysis error: ' + e.message;
     }
   }
 
@@ -441,10 +485,28 @@
     m.style.top = Math.min(e.clientY, window.innerHeight - 190) + 'px';
   }
 
+  async function browsePath(nextPath) {
+    const prev = st.lastValidPath || st.path;
+    st.path = nextPath;
+    try {
+      await loadBrowse();
+    } catch (e) {
+      st.path = prev;
+      const pathInput = $('#storage-path');
+      if (pathInput) pathInput.value = prev;
+      const hint = /outside allowed roots/i.test(e.message)
+        ? `\n\n"${nextPath}" is outside Allowed Roots. Add it in Storage → Settings → Allowed Roots (and mount it in Docker if containerized).`
+        : '';
+      await window.SystorDialog.alert(e.message + hint, 'Browse Failed');
+    }
+  }
+
   async function openPath(p, type) {
     if (type === 'dir') {
-      st.path = p;
-      await loadBrowse();
+      await browsePath(p);
+    } else if (type === 'file') {
+      if (st.tab !== 'files') setTab('files');
+      await previewSelected(p);
     }
   }
 
@@ -454,13 +516,35 @@
       await window.SystorDialog.alert('Select one file or folder first.', 'Download');
       return;
     }
+    let pw = '';
     try {
-      await getActionPassword();
+      pw = await getActionPassword();
     } catch (e) {
       await window.SystorDialog.alert(e.message, 'Authorization Required');
       return;
     }
-    window.location.href = '/api/storage/download?path=' + encodeURIComponent(items[0]);
+    const dlUrl = '/api/storage/download?path=' + encodeURIComponent(items[0]);
+    if (!pw) {
+      window.location.href = dlUrl;
+      return;
+    }
+    try {
+      const r = await fetch(dlUrl, { headers: { 'X-Storage-Password': pw } });
+      if (!r.ok) {
+        throw new Error('HTTP ' + r.status);
+      }
+      const blob = await r.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = items[0].split('/').filter(Boolean).pop() || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+    } catch (e) {
+      await window.SystorDialog.alert('Download failed: ' + e.message, 'Download');
+    }
   }
 
   async function previewSelected(path) {
@@ -494,11 +578,16 @@
       return;
     }
 
-    await api('/api/storage/deep-scan', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: st.path, limit, action_password: pw })
-    });
+    try {
+      await api('/api/storage/deep-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: st.path, limit, action_password: pw })
+      });
+    } catch (e) {
+      if (sumEl) sumEl.textContent = 'Deep scan error: ' + e.message;
+      return;
+    }
 
     const poll = setInterval(async () => {
       try {
@@ -513,10 +602,12 @@
           if (s.error) {
             if (sumEl) sumEl.textContent = 'Deep scan error: ' + s.error;
           } else {
-            const sm = s.result?.summary || {};
+            const res = s.result || {};
+            const sm = res.summary || {};
             if (sumEl) {
-              sumEl.innerHTML = `Deep scan done · <strong>${s.result?.scanned || 0}</strong> scanned · <strong>${sm.files || 0}</strong> files · <strong>${sm.folders || 0}</strong> folders · <strong>${fmtBytes(sm.total_file_size || 0)}</strong>`;
+              sumEl.innerHTML = `Deep scan done · <strong>${res.scanned || 0}</strong> scanned · <strong>${sm.files || 0}</strong> files · <strong>${sm.folders || 0}</strong> folders · <strong>${fmtBytes(sm.total_file_size || 0)}</strong>`;
             }
+            renderAnalysisTables(res);
           }
         }
       } catch (e) {
@@ -538,25 +629,29 @@
       return;
     }
 
-    const j = await api(`/api/storage/checksum-duplicates?path=${encodeURIComponent(st.path)}&limit=${limit}`, {
-      headers: pw ? { 'X-Storage-Password': pw } : {}
-    });
+    try {
+      const j = await api(`/api/storage/checksum-duplicates?path=${encodeURIComponent(st.path)}&limit=${limit}`, {
+        headers: pw ? { 'X-Storage-Password': pw } : {}
+      });
 
-    const grid = $('#analysis-grid');
-    if (grid) grid.hidden = false;
-    const dupesEl = $('#analysis-dupes');
-    if (dupesEl) {
-      dupesEl.innerHTML = (j.groups || []).map(g => `
-        <tr>
-          <td title="${esc((g.paths || []).join('\n'))}">${esc(short(g.sha256))}</td>
-          <td>${g.count}</td>
-          <td class="text-right mono">${fmtBytes(g.size)}</td>
-        </tr>
-      `).join('') || '<tr><td colspan="3" class="empty-cell">No checksum-confirmed duplicates</td></tr>';
-    }
+      const grid = $('#analysis-grid');
+      if (grid) grid.hidden = false;
+      const dupesEl = $('#analysis-dupes');
+      if (dupesEl) {
+        dupesEl.innerHTML = (j.groups || []).map(g => `
+          <tr>
+            <td title="${esc((g.paths || []).join('\n'))}">${esc(short(g.sha256))}</td>
+            <td>${g.count}</td>
+            <td class="text-right mono">${fmtBytes(g.size)}</td>
+          </tr>
+        `).join('') || '<tr><td colspan="3" class="empty-cell">No checksum-confirmed duplicates</td></tr>';
+      }
 
-    if (sumEl) {
-      sumEl.innerHTML = `Checksum scan · <strong>${j.scanned}</strong> files · <strong>${(j.groups || []).length}</strong> confirmed duplicate groups`;
+      if (sumEl) {
+        sumEl.innerHTML = `Checksum scan · <strong>${j.scanned}</strong> files · <strong>${(j.groups || []).length}</strong> confirmed duplicate groups`;
+      }
+    } catch (e) {
+      if (sumEl) sumEl.textContent = 'Checksum scan error: ' + e.message;
     }
   }
 
@@ -696,8 +791,7 @@
     }
     const crumb = e.target.closest('[data-crumb]');
     if (crumb) {
-      st.path = crumb.dataset.crumb;
-      loadBrowse();
+      await browsePath(crumb.dataset.crumb);
       return;
     }
     const cm = e.target.closest('[data-context-action]');
@@ -706,13 +800,13 @@
       const a = cm.dataset.contextAction;
       if (a === 'open') {
         const row = document.querySelector(`[data-row-path="${CSS.escape(st.contextPath)}"]`);
-        openPath(st.contextPath, row?.dataset.rowType || '');
+        await openPath(st.contextPath, row?.dataset.rowType || '');
       } else if (a === 'download') {
-        downloadSelected();
+        await downloadSelected();
       } else if (a === 'preview') {
-        previewSelected(st.contextPath);
+        await previewSelected(st.contextPath);
       } else {
-        doAction(a);
+        await doAction(a);
       }
       return;
     }
@@ -725,42 +819,40 @@
       if (v === 'up') {
         $('#storage-up')?.click();
       } else {
-        st.path = v;
-        loadBrowse();
+        await browsePath(v);
       }
       return;
     }
     const rb = e.target.closest('[data-root]');
     if (rb) {
-      st.path = rb.dataset.root;
-      loadBrowse();
+      await browsePath(rb.dataset.root);
       return;
     }
     const tab = e.target.closest('.storage-tab');
     if (tab) setTab(tab.dataset.tab);
     const open = e.target.closest('[data-open]');
     if (open) {
-      openPath(open.dataset.open, open.dataset.type);
+      await openPath(open.dataset.open, open.dataset.type);
     }
     const act = e.target.closest('[data-action]');
     if (act) {
-      doAction(act.dataset.action);
+      await doAction(act.dataset.action);
     }
   });
 
-  $('#storage-refresh')?.addEventListener('click', () => loadBrowse());
+  $('#storage-refresh')?.addEventListener('click', () => browsePath(st.path));
   $('#smart-refresh-btn')?.addEventListener('click', () => loadSmartHealth(true));
   $('#storage-go')?.addEventListener('click', () => {
-    st.path = $('#storage-path').value.trim();
-    loadBrowse();
+    const target = ($('#storage-path').value || '').trim();
+    if (target) browsePath(target);
   });
   $('#storage-path')?.addEventListener('keydown', e => {
     if (e.key === 'Enter') $('#storage-go')?.click();
   });
   $('#storage-up')?.addEventListener('click', () => {
     const p = st.path.replace(/\/+$/, '');
-    st.path = p === '/' ? '/' : (p.split('/').slice(0, -1).join('/') || '/');
-    loadBrowse();
+    const parent = p === '/' ? '/' : (p.split('/').slice(0, -1).join('/') || '/');
+    browsePath(parent);
   });
 
   $('#analysis-run')?.addEventListener('click', () => loadAnalysis(true));
@@ -829,7 +921,7 @@
   });
 
   $('#storage-save-settings')?.addEventListener('click', async () => {
-    if (!st.canWrite) {
+    if (!st.canAdminWrite) {
       await window.SystorDialog.alert('Settings save is local/LAN only.', 'Read-Only Mode');
       return;
     }

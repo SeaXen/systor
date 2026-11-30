@@ -362,34 +362,51 @@ class Storage:
                     "SELECT ts, net_rx_bytes, net_tx_bytes FROM samples WHERE net_rx_bytes IS NOT NULL AND net_tx_bytes IS NOT NULL ORDER BY ts"
                 ).fetchall()
         buckets: dict[str, dict] = {}
-        prev = None
-        for r in rows:
-            cur = {"ts": int(r[0]), "rx": int(r[1] or 0), "tx": int(r[2] or 0)}
-            if prev is not None and cur["ts"] > prev["ts"]:
-                d_rx = cur["rx"] - prev["rx"]
-                d_tx = cur["tx"] - prev["tx"]
+        prev_ts: int | None = None
+        prev_rx = 0
+        prev_tx = 0
+        day_start = 0
+        day_end = 0
+        day_key = ""
+        for ts_raw, rx_raw, tx_raw in rows:
+            ts = int(ts_raw)
+            rx = int(rx_raw or 0)
+            tx = int(tx_raw or 0)
+            if prev_ts is not None and ts > prev_ts:
+                d_rx = rx - prev_rx
+                d_tx = tx - prev_tx
                 if d_rx < 0:
                     d_rx = 0
                 if d_tx < 0:
                     d_tx = 0
-                stamp = dt.datetime.fromtimestamp(cur["ts"])
-                if granularity == "week":
-                    iso = stamp.isocalendar()
-                    key = f"{iso.year}-W{iso.week:02d}"
-                elif granularity == "month":
-                    key = stamp.strftime("%Y-%m")
-                elif granularity == "year":
-                    key = stamp.strftime("%Y")
-                else:
-                    key = stamp.strftime("%Y-%m-%d")
-                bucket = buckets.setdefault(key, {"label": key, "rx_bytes": 0, "tx_bytes": 0, "samples": 0, "start_ts": cur["ts"], "end_ts": cur["ts"]})
+                if not (day_start <= ts < day_end):
+                    stamp = dt.datetime.fromtimestamp(ts)
+                    d0 = stamp.replace(hour=0, minute=0, second=0, microsecond=0)
+                    d1 = dt.datetime.combine(d0.date() + dt.timedelta(days=1), dt.time.min)
+                    day_start = int(d0.timestamp())
+                    day_end = int(d1.timestamp())
+                    if granularity == "week":
+                        iso = stamp.isocalendar()
+                        day_key = f"{iso.year}-W{iso.week:02d}"
+                    elif granularity == "month":
+                        day_key = stamp.strftime("%Y-%m")
+                    elif granularity == "year":
+                        day_key = stamp.strftime("%Y")
+                    else:
+                        day_key = stamp.strftime("%Y-%m-%d")
+                bucket = buckets.get(day_key)
+                if bucket is None:
+                    bucket = {"label": day_key, "rx_bytes": 0, "tx_bytes": 0, "samples": 0, "start_ts": ts, "end_ts": ts}
+                    buckets[day_key] = bucket
                 bucket["rx_bytes"] += d_rx
                 bucket["tx_bytes"] += d_tx
                 bucket["samples"] += 1
-                if cur["ts"] < bucket["start_ts"]:
-                    bucket["start_ts"] = cur["ts"]
-                bucket["end_ts"] = cur["ts"]
-            prev = cur
+                if ts < bucket["start_ts"]:
+                    bucket["start_ts"] = ts
+                bucket["end_ts"] = ts
+            prev_ts = ts
+            prev_rx = rx
+            prev_tx = tx
         result = list(buckets.values())[-max(1, limit):]
         for row in result:
             row["total_bytes"] = row["rx_bytes"] + row["tx_bytes"]

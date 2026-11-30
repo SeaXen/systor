@@ -1,5 +1,6 @@
 """Storage service: safe path resolution, file operations, scanning, and metadata."""
 from __future__ import annotations
+import hashlib
 import json
 import logging
 import os
@@ -339,6 +340,45 @@ def virtual_root_entries() -> list[dict]:
     return rows
 
 
+def _build_analysis_payload(
+    files: list[dict[str, Any]],
+    folders: list[dict[str, Any]],
+    old: list[dict[str, Any]],
+    type_map: dict[str, dict[str, Any]],
+    scanned: int,
+) -> dict:
+    """Sort analysis buckets and compute name+size duplicate candidates."""
+    files.sort(key=lambda x: x["size"], reverse=True)
+    folders.sort(key=lambda x: x["size"], reverse=True)
+    old.sort(key=lambda x: (x["age_days"], x["size"]), reverse=True)
+    dup_map: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for rec in files:
+        key = (Path(rec["path"]).name.lower(), rec["size"])
+        dup_map.setdefault(key, []).append(rec)
+    dups = [
+        {"name": k[0], "size": k[1], "count": len(v), "paths": [g["path"] for g in v[:6]]}
+        for k, v in dup_map.items() if len(v) > 1 and k[1] > 0
+    ]
+    dups.sort(key=lambda x: (x["count"], x["size"]), reverse=True)
+    types = sorted(type_map.values(), key=lambda x: x["size"], reverse=True)
+    return {
+        "files": files,
+        "folders": folders,
+        "old_files": old,
+        "types": types,
+        "duplicates": dups,
+        "scanned": scanned,
+        "summary": {
+            "files": len(files),
+            "folders": len(folders),
+            "old_large": len(old),
+            "duplicates": len(dups),
+            "types": len(types),
+            "total_file_size": sum(x.get("size", 0) for x in files),
+        },
+    }
+
+
 def quick_storage_analysis(path: Path, limit: int) -> dict:
     files: list[dict[str, Any]] = []
     folders: list[dict[str, Any]] = []
@@ -371,32 +411,153 @@ def quick_storage_analysis(path: Path, limit: int) -> dict:
             cur = type_map.setdefault(ext, {"ext": ext, "count": 0, "size": 0})
             cur["count"] += 1
             cur["size"] += size
-    files.sort(key=lambda x: x["size"], reverse=True)
-    folders.sort(key=lambda x: x["size"], reverse=True)
-    old.sort(key=lambda x: (x["age_days"], x["size"]), reverse=True)
-    dup_map: dict[tuple[str, int], list[dict[str, Any]]] = {}
-    for rec in files:
-        key = (Path(rec["path"]).name.lower(), rec["size"])
-        dup_map.setdefault(key, []).append(rec)
-    dups = [
-        {"name": k[0], "size": k[1], "count": len(v), "paths": [g["path"] for g in v[:6]]}
-        for k, v in dup_map.items() if len(v) > 1 and k[1] > 0
-    ]
-    dups.sort(key=lambda x: (x["count"], x["size"]), reverse=True)
-    types = sorted(type_map.values(), key=lambda x: x["size"], reverse=True)
-    return {
-        "files": files,
-        "folders": folders,
-        "old_files": old,
-        "types": types,
-        "duplicates": dups,
-        "scanned": scanned,
-        "summary": {
-            "files": len(files),
-            "folders": len(folders),
-            "old_large": len(old),
-            "duplicates": len(dups),
-            "types": len(types),
-            "total_file_size": sum(x.get("size", 0) for x in files),
-        },
-    }
+    return _build_analysis_payload(files, folders, old, type_map, scanned)
+
+
+def scan_storage(path: Path, limit: int) -> dict:
+    """Recursively scan a directory up to `limit` files for deep disk analysis."""
+    files: list[dict[str, Any]] = []
+    folders: list[dict[str, Any]] = []
+    old: list[dict[str, Any]] = []
+    type_map: dict[str, dict[str, Any]] = {}
+    scanned = 0
+    now = time.time()
+    for root, dnames, fnames in os.walk(path):
+        rpath = Path(root)
+        dnames[:] = [
+            d for d in dnames
+            if d not in (".systor-trash", ".Trash")
+            and not any(str(rpath / d) == x or str(rpath / d).startswith(x + "/") for x in _DENY_PREFIXES)
+        ]
+        if rpath != path:
+            sz, _, _ = dir_size_limited(rpath, 800)
+            folders.append({"path": str(rpath), "size": sz})
+        for name in fnames:
+            scanned += 1
+            if scanned > limit:
+                break
+            fp = rpath / name
+            try:
+                if fp.is_symlink() or _DENY_NAME_RE.search(str(fp)):
+                    continue
+                st = fp.stat()
+                size = st.st_size
+                age = int((now - st.st_mtime) / 86400)
+                rec = {"path": str(fp), "size": size, "mtime": st.st_mtime, "age_days": age}
+                files.append(rec)
+                if scanned == 1 or scanned % 50 == 0:
+                    with _storage_deep_lock:
+                        if _storage_deep_state.get("running"):
+                            _storage_deep_state.update({
+                                "scanned": scanned,
+                                "current": str(fp),
+                                "folders_found": len(folders),
+                                "files_found": len(files),
+                            })
+                if size > 50 * 1024 * 1024 and age >= 30:
+                    old.append(rec)
+                ext = fp.suffix.lower() or "[none]"
+                cur = type_map.setdefault(ext, {"ext": ext, "count": 0, "size": 0})
+                cur["count"] += 1
+                cur["size"] += size
+            except Exception:
+                continue
+        if scanned > limit:
+            break
+    return _build_analysis_payload(files, folders, old, type_map, scanned)
+
+
+def _run_storage_deep_scan(target_path: Path, limit: int) -> None:
+    with _storage_deep_lock:
+        _storage_deep_state.update({
+            "running": True, "done": False, "path": str(target_path), "started": time.time(),
+            "ended": 0, "error": "", "result": None, "scanned": 0, "current": "",
+            "folders_found": 0, "files_found": 0,
+        })
+    try:
+        data = scan_storage(target_path, limit)
+        with _storage_deep_lock:
+            _storage_deep_state.update({"running": False, "done": True, "ended": time.time(), "result": data})
+    except Exception as e:
+        with _storage_deep_lock:
+            _storage_deep_state.update({"running": False, "done": True, "ended": time.time(), "error": str(e), "result": None})
+
+
+def start_storage_deep_scan(target_path: Path, limit: int) -> tuple[bool, dict]:
+    """Launch a background deep scan unless one is already running."""
+    with _storage_deep_lock:
+        if _storage_deep_state.get("running"):
+            return False, dict(_storage_deep_state)
+        _storage_deep_state.update({
+            "running": True, "done": False, "path": str(target_path), "started": time.time(),
+            "ended": 0, "error": "", "result": None, "scanned": 0, "current": "",
+            "folders_found": 0, "files_found": 0,
+        })
+    t = threading.Thread(target=_run_storage_deep_scan, args=(target_path, limit), daemon=True)
+    t.start()
+    return True, {"path": str(target_path), "limit": limit}
+
+
+def get_storage_deep_scan_state() -> dict:
+    with _storage_deep_lock:
+        state = dict(_storage_deep_state)
+    result = state.get("result")
+    if result:
+        state["result"] = {
+            "scanned": result.get("scanned", 0),
+            "summary": result.get("summary", {}),
+            "files": result.get("files", [])[:50],
+            "folders": result.get("folders", [])[:50],
+            "old_files": result.get("old_files", [])[:50],
+            "types": result.get("types", [])[:50],
+            "duplicates": result.get("duplicates", [])[:50],
+        }
+    return state
+
+
+def checksum_duplicates(path: Path, limit: int = 3000) -> tuple[int, list[dict]]:
+    """Find confirmed duplicate files by grouping on byte size and then SHA-256."""
+    by_size: dict[int, list[str]] = {}
+    scanned = 0
+    for root, dnames, fnames in os.walk(path):
+        rpath = Path(root)
+        dnames[:] = [
+            d for d in dnames
+            if d not in (".systor-trash", ".Trash")
+            and not any(str(rpath / d) == x or str(rpath / d).startswith(x + "/") for x in _DENY_PREFIXES)
+        ]
+        for name in fnames:
+            if scanned >= limit:
+                break
+            fp = rpath / name
+            try:
+                if fp.is_symlink() or _DENY_NAME_RE.search(str(fp)):
+                    continue
+                st = fp.stat()
+                if st.st_size <= 0:
+                    continue
+                by_size.setdefault(st.st_size, []).append(str(fp))
+                scanned += 1
+            except Exception:
+                continue
+        if scanned >= limit:
+            break
+    groups: list[dict] = []
+    for size, paths in by_size.items():
+        if len(paths) < 2:
+            continue
+        hmap: dict[str, list[str]] = {}
+        for fp in paths:
+            try:
+                h = hashlib.sha256()
+                with open(fp, "rb") as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        h.update(chunk)
+                hmap.setdefault(h.hexdigest(), []).append(fp)
+            except Exception:
+                continue
+        for digest, g in hmap.items():
+            if len(g) > 1:
+                groups.append({"sha256": digest, "size": size, "count": len(g), "paths": g[:10]})
+    groups.sort(key=lambda x: (x["count"], x["size"]), reverse=True)
+    return scanned, groups[:50]

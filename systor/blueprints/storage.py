@@ -19,7 +19,9 @@ from ..services.storage_service import (
     storage_cfg, storage_public_cfg, verify_storage_action_password,
     safe_roots, storage_roots_payload, resolve_storage_path,
     resolve_storage_browse_path, mount_payload, auto_storage_roots,
-    virtual_root_entries, quick_storage_analysis, entry_payload, STORAGE_OP_LOG, log_storage_op, trash_destination,
+    virtual_root_entries, quick_storage_analysis, scan_storage,
+    start_storage_deep_scan, get_storage_deep_scan_state, checksum_duplicates,
+    entry_payload, STORAGE_OP_LOG, log_storage_op, trash_destination,
     _DENY_NAME_RE, is_under,
     format_ts
 )
@@ -56,20 +58,28 @@ def api_storage_settings():
             return jsonify({"ok": False, "error": msg}), 403
         raw_roots = body.get("allowed_roots") or ""
         clean = []
+        rejected = []
         if isinstance(raw_roots, str):
             candidate_roots = [x.strip() for x in re.split(r"[\n,]+", raw_roots) if x.strip()]
         elif isinstance(raw_roots, list):
             candidate_roots = [str(x).strip() for x in raw_roots if str(x).strip()]
         else:
             candidate_roots = []
+        from ..services.storage_service import _DENY_PREFIXES
         for r in candidate_roots:
             try:
                 rp = Path(str(r)).expanduser().resolve()
-                from ..services.storage_service import _DENY_PREFIXES
-                if rp.exists() and str(rp) != "/" and not any(str(rp) == x or str(rp).startswith(x + "/") for x in _DENY_PREFIXES):
+                if rp.is_dir() and str(rp) != "/" and not any(str(rp) == x or str(rp).startswith(x + "/") for x in _DENY_PREFIXES):
                     clean.append(str(rp))
+                else:
+                    rejected.append(str(r))
             except Exception:
-                continue
+                rejected.append(str(r))
+        if candidate_roots and not clean:
+            return jsonify({
+                "ok": False,
+                "error": f"No valid accessible directory in allowed_roots ({', '.join(rejected)}). Check that paths exist (and are mounted in Docker) and are not protected system folders.",
+            }), 400
         cfg.setdefault("storage_page", {})
         if clean:
             cfg["storage_page"]["allowed_roots"] = ",".join(clean)
@@ -176,6 +186,20 @@ def api_storage_browse():
     except (ValueError, TypeError):
         limit = 3000
     entries = entries[:limit]
+    type_map: dict[str, dict] = {}
+    total = 0
+    files = 0
+    dirs = 0
+    for rec in entries:
+        total += int(rec.get("size") or 0)
+        if rec.get("type") == "dir":
+            dirs += 1
+        else:
+            files += 1
+            ext = Path(rec.get("name") or rec.get("path") or "").suffix.lower() or "[none]"
+            cur = type_map.setdefault(ext, {"ext": ext, "count": 0, "size": 0})
+            cur["count"] += 1
+            cur["size"] += int(rec.get("size") or 0)
     breadcrumbs = []
     curr = path
     while curr and curr != curr.parent and str(curr) not in ("/", "\\", ""):
@@ -187,13 +211,16 @@ def api_storage_browse():
         "ok": True,
         "path": str(path),
         "managed": managed,
-        "can_write": storage_can_write() if managed else False,
+        "can_write": storage_can_write() if (managed and str(path) != "/") else False,
         "entries": entries,
+        "summary": {"total_size": total, "files": files, "dirs": dirs},
+        "types": sorted(type_map.values(), key=lambda x: x["size"], reverse=True)[:20],
         "breadcrumbs": breadcrumbs,
-        "mount": mount_payload(path) if str(path) != "/" else None,
+        "mount": mount_payload(path),
     })
 
 
+@storage_bp.route("/api/storage/analysis")
 @storage_bp.route("/api/storage/analyze")
 def api_storage_analyze():
     raw_path = (request.args.get("path") or "").strip()
@@ -209,7 +236,11 @@ def api_storage_analyze():
         limit = 25
     scfg = storage_cfg()
     mode = request.args.get("mode", "quick")
-    data = quick_storage_analysis(path, min(scfg["max_scan_files"], 5000))
+    data = (
+        scan_storage(path, min(scfg["max_scan_files"], 20000))
+        if mode == "deep" and str(path) != "/"
+        else quick_storage_analysis(path, min(scfg["max_scan_files"], 5000))
+    )
     return jsonify({
         "ok": True, "mode": mode if mode == "deep" else "quick", "path": str(path),
         "scanned": data["scanned"], "summary": data.get("summary", {}),
@@ -217,6 +248,57 @@ def api_storage_analyze():
         "old_files": data["old_files"][:limit], "types": data["types"][:limit],
         "duplicates": data.get("duplicates", [])[:limit]
     })
+
+
+@storage_bp.route("/api/storage/deep-scan", methods=["POST"])
+def api_storage_deep_scan_start():
+    if not client_private():
+        return jsonify({"ok": False, "error": "deep scan is LAN/Tailscale/local only"}), 403
+    body = request.get_json(silent=True) or {}
+    ok, msg = verify_storage_action_password(_get_action_pw(body))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 403
+    raw_path = str(body.get("path") or "").strip()
+    if raw_path == "/":
+        return jsonify({"ok": False, "error": "Select an allowed root directory for deep scan (not /)."}), 400
+    path, _, code, err = resolve_storage_browse_path(raw_path)
+    if not path or not path.is_dir():
+        return jsonify({"ok": False, "error": err or "path is not a directory"}), code
+    scfg = storage_cfg()
+    try:
+        limit = max(100, min(scfg["max_scan_files"], int(body.get("limit") or scfg["max_scan_files"])))
+    except (ValueError, TypeError):
+        limit = scfg["max_scan_files"]
+    started, info = start_storage_deep_scan(path, limit)
+    if not started:
+        return jsonify({"ok": True, "message": "Deep scan already running", "state": info})
+    return jsonify({"ok": True, "message": "Deep scan started", "path": str(path), "limit": limit})
+
+
+@storage_bp.route("/api/storage/deep-scan", methods=["GET"])
+def api_storage_deep_scan_status():
+    return jsonify({"ok": True, "state": get_storage_deep_scan_state()})
+
+
+@storage_bp.route("/api/storage/checksum-duplicates")
+def api_storage_checksum_duplicates():
+    if not client_private():
+        return jsonify({"ok": False, "error": "checksum scan is LAN/Tailscale/local only"}), 403
+    ok, msg = verify_storage_action_password(_get_action_pw())
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 403
+    raw_path = (request.args.get("path") or "").strip()
+    if raw_path == "/":
+        return jsonify({"ok": False, "error": "Select an allowed root directory for checksum scan (not /)."}), 400
+    path, _, code, err = resolve_storage_browse_path(raw_path)
+    if not path or not path.is_dir():
+        return jsonify({"ok": False, "error": err or "path is not a directory"}), code
+    try:
+        limit = max(100, min(8000, int(request.args.get("limit", 3000))))
+    except (ValueError, TypeError):
+        limit = 3000
+    scanned, groups = checksum_duplicates(path, limit=limit)
+    return jsonify({"ok": True, "path": str(path), "scanned": scanned, "groups": groups})
 
 
 @storage_bp.route("/api/storage/preview")

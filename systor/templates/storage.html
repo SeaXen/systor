@@ -45,7 +45,7 @@
     </div>
   </section>
 
-  <section class="storage-panel" id="panel-smart" data-panel="smart" role="tabpanel" aria-labelledby="tab-smart" hidden>
+  <section class="storage-panel" id="panel-smart" data-panel="smart" role="tabpanel" aria-labelledby="tab-smart">
     <div class="dash-toolbar storage-subbar">
       <div class="dash-status"><strong>Drive Health (SMART)</strong><span id="smart-meta">physical drives · NVMe wear · bad sectors</span></div>
       <div class="dash-controls"><button class="btn secondary compact" id="smart-refresh-btn">Re-scan SMART</button></div>
@@ -88,8 +88,7 @@
       </div>
       <div class="dash-controls storage-file-nav-row">
         <button class="btn secondary compact" data-jump="up">Up</button>
-        <button class="btn secondary compact" data-jump="/mnt/tb">/mnt/tb</button>
-        <button class="btn secondary compact" data-jump="/root">/root</button>
+        <span id="storage-file-jump-roots" class="dash-controls"></span>
       </div>
     </div>
     <div class="storage-file-tools">
@@ -149,5 +148,5 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/pages/storage.js') }}?v=4.1"></script>
+<script src="{{ url_for('static', filename='js/pages/storage.js') }}?v=4.2"></script>
 {% endblock %}

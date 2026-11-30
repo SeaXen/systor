@@ -357,9 +357,14 @@
     const monthLimit = periodsForDays('month', tableDays);
     const yearLimit = periodsForDays('year', tableDays);
 
+    const barUrl = `/api/network-usage?granularity=${granularity}&limit=${barLimit}&iface=${encodeURIComponent(iface)}`;
+    const dailyUrl = `/api/network-usage?granularity=day&limit=${tableLimit}&iface=${encodeURIComponent(iface)}`;
+    const barPromise = window.fetchJSON(barUrl);
+    const dailyPromise = barUrl === dailyUrl ? barPromise : window.fetchJSON(dailyUrl);
+
     const [barRes, dailyRes, monthlyRes, yearlyRes] = await Promise.all([
-      window.fetchJSON(`/api/network-usage?granularity=${granularity}&limit=${barLimit}&iface=${encodeURIComponent(iface)}`),
-      window.fetchJSON(`/api/network-usage?granularity=day&limit=${tableLimit}&iface=${encodeURIComponent(iface)}`),
+      barPromise,
+      dailyPromise,
       window.fetchJSON(`/api/network-usage?granularity=month&limit=${monthLimit}&iface=${encodeURIComponent(iface)}`),
       window.fetchJSON(`/api/network-usage?granularity=year&limit=${yearLimit}&iface=${encodeURIComponent(iface)}`)
     ]);

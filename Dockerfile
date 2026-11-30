@@ -36,11 +36,15 @@ ENV PYTHONUNBUFFERED=1 \
 
 # Install essential system utilities:
 # - smartmontools: provides smartctl for Drive Health & SMART Insights
+# - iproute2: provides ss and ip for listening port audits and iperf checks
+# - iperf3: provides iperf3 server/client support on the Speed page
 # - curl: provides container healthcheck and network probes
 # - ca-certificates: enables TLS/SSL certificate trust
 # - tini: lightweight init process to forward signals and reap zombie children
 RUN apt-get update && apt-get install -y --no-install-recommends \
       smartmontools \
+      iproute2 \
+      iperf3 \
       curl \
       ca-certificates \
       tini \
@@ -69,5 +73,5 @@ EXPOSE 6677
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://127.0.0.1:6677/health || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["systor", "serve", "all"]

@@ -36,7 +36,7 @@ def get_drive_health(force_refresh: bool = False) -> list[dict[str, Any]]:
 
     if not drives:
         # Fallback to sysfs disk detection
-        drives = _probe_with_sysfs()
+        drives = _probe_with_sysfs(smartctl_found=bool(smartctl_bin))
 
     with _smart_lock:
         _smart_cache["ts"] = time.time()
@@ -149,8 +149,13 @@ def _parse_smartctl_record(dev_name: str, d: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _probe_with_sysfs() -> list[dict[str, Any]]:
+def _probe_with_sysfs(smartctl_found: bool = False) -> list[dict[str, Any]]:
     """Fallback physical disk scanner using Linux /sys/block."""
+    note = (
+        "SMART unavailable (no accessible block devices; in Docker mount /dev and add SYS_RAWIO)."
+        if smartctl_found
+        else "smartctl not installed. Install smartmontools for full SMART data."
+    )
     drives: list[dict[str, Any]] = []
     block_dir = Path("/sys/block")
     if not block_dir.exists():
@@ -191,7 +196,7 @@ def _probe_with_sysfs() -> list[dict[str, Any]]:
                 "reallocated_sectors": None,
                 "pending_sectors": None,
                 "smart_available": False,
-                "note": "smartctl not installed. Install smartmontools for full SMART data.",
+                "note": note,
             })
         except Exception as e:
             log.debug("sysfs probe error for %s: %s", name, e)
